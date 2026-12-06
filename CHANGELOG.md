@@ -1,5 +1,11 @@
 # Changelog
 
+## `0.0.19` — launch cases: the oracle's `run_launch` against the C emitter and the Slang emitter on Vulkan; every dependency repinned
+
+Tests only; no exported API. `tests/launch_cases.rs` runs the shared launch-case corpus (strided, pitched, flipped and broadcast views, odd blocks, grids), a Shared-memory histogram with barriers and 3-D thread and block ids through the oracle and through the reference C emitter compiled by a host C compiler, and requires byte agreement. `tests/launch_vulkan.rs` does the same against the Slang emitter on every Vulkan device through Vulkane's public API (needs `slangc` and a Vulkan driver; a case Slang declines to lower is counted, not failed).
+Repinned: `unpopped`, `unpopped-cpu-c`, `unpopped-vocab` 0.75.6; `baracuda-cuda-emit` 0.75.1, `baracuda-driver` and `baracuda-nvrtc` 0.1.0-alpha.255; `vulkane` 0.40.0; `fishstringer-slang-emit` 0.21.1.
+Measured 2026-12-06: the C-emitter tests all pass; on Vulkan 20 of 22 device runs agree, and the other two are the one case (`div_f32`) that Slang declines to lower, on two devices. Not measured: subgroup and lane-id cases (the C emitter refuses them) and CUDA.
+
 ## `0.0.18` — CI only: repin the CodeRipper portfolio workflow
 
 The advisory `portfolio` job moves from coderipper `ee9c3950` (0.9.24) to `af3d6876` (tag `v0.48.14`, which installs CodeRipper 0.48.12): the pin was far behind the newest published tool. The job stays advisory and non-blocking; no rule is silenced. No code change.
