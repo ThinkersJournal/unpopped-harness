@@ -9,8 +9,8 @@ use unpopped::exec::{AllocDecl, ExecId, Extent, LaunchShape, MemorySpace, Scope}
 use unpopped::ir::{BinaryOp, ScalarExpr};
 use unpopped::kernel::{AtomicOp, Block, BufferRole, KernelFn, LocalDecl, Param, Place, Stmt};
 use unpopped::launch_cases::launch_cases;
-use unpopped::oracle::TypedBuffer;
 use unpopped::oracle::kernel_eval::KernelArg;
+use unpopped::oracle::TypedBuffer;
 use unpopped_vocab::ElementKind;
 
 #[path = "launch_support/cc.rs"]
@@ -135,7 +135,6 @@ fn a_shared_histogram_with_two_barriers_agrees() {
     }
 }
 
-
 #[test]
 fn three_dimensional_ids_agree() {
     let id = |e: ExecId| ScalarExpr::Exec(e);
@@ -186,4 +185,3 @@ fn three_dimensional_ids_agree() {
     let out = TypedBuffer::new(U32, vec![n], vec![1], vec![0; 4 * n as usize]);
     agree_launch("ids_3d", &k, vec![KernelArg::Buffer(out)]);
 }
-

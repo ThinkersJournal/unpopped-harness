@@ -22,11 +22,11 @@ use vulkane::safe::{
     QueueFlags, ShaderModule, ShaderStageFlags,
 };
 
+#[path = "launch_support/cc.rs"]
+mod cc;
 #[allow(dead_code, reason = "shared support included whole by #[path]")]
 #[path = "launch_support/kernel_run.rs"]
 mod kernel_run;
-#[path = "launch_support/cc.rs"]
-mod cc;
 
 fn work() -> PathBuf {
     std::env::temp_dir().join("unpopped-harness-launch-vulkan")
@@ -220,7 +220,11 @@ fn run_on_device(dev: usize, case: &LaunchCase) -> Result<Vec<(usize, Vec<u8>)>,
 fn judge(dev: usize, case: &LaunchCase) -> Result<(), String> {
     let got = run_on_device(dev, case)?;
     for (idx, want) in &case.expected {
-        let bytes = &got.iter().find(|(i, _)| i == idx).ok_or("buffer not read back")?.1;
+        let bytes = &got
+            .iter()
+            .find(|(i, _)| i == idx)
+            .ok_or("buffer not read back")?
+            .1;
         let role_written = matches!(
             &case.kernel.params[*idx].kind,
             ParamKind::Buffer { role, .. } if *role != BufferRole::Read
@@ -264,5 +268,8 @@ fn every_shared_launch_case_agrees_on_every_vulkan_device() {
     assert!(failed.is_empty(), "{failed:#?}");
     let total = devs.len() * launch_cases().len();
     println!("declined {} of {total} runs: {declined:?}", declined.len());
-    assert!(declined.len() < total, "every run was declined: nothing was compared");
+    assert!(
+        declined.len() < total,
+        "every run was declined: nothing was compared"
+    );
 }

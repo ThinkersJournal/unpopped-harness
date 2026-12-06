@@ -8,8 +8,8 @@ use std::process::Command;
 
 use unpopped::backend::{Backend, GeneratedKernel};
 use unpopped::kernel::{BufferRole, KernelFn};
+use unpopped::oracle::kernel_eval::{run_kernel, KernelArg, KernelTrap};
 use unpopped::oracle::TypedBuffer;
-use unpopped::oracle::kernel_eval::{KernelArg, KernelTrap, run_kernel};
 use unpopped_cpu_c::CpuC;
 use unpopped_vocab::ElementKind;
 
@@ -188,7 +188,11 @@ pub(crate) fn ulps(a: f32, b: f32) -> u64 {
     }
     let key = |x: f32| {
         let i = i64::from(x.to_bits() as i32);
-        if i < 0 { i64::from(i32::MIN) - i } else { i }
+        if i < 0 {
+            i64::from(i32::MIN) - i
+        } else {
+            i
+        }
     };
     key(a).abs_diff(key(b))
 }
