@@ -233,8 +233,8 @@ fn judge(dev: usize, case: &LaunchCase) -> Result<(), String> {
         let r = std::panic::catch_unwind(|| {
             kernel_run::same_bytes(
                 &case.name,
-                &[bytes.clone()],
-                &[want.bytes.clone()],
+                std::slice::from_ref(bytes),
+                std::slice::from_ref(&want.bytes),
                 &[want.dtype],
                 case.ulps,
             );
