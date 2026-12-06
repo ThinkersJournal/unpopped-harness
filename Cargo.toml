@@ -10,14 +10,14 @@ repository = "https://github.com/ThinkersJournal/unpopped-harness"
 # Depends on the PUBLISHED crates only (CireSnave's sources rule, 2026-10-07):
 # no path or git deps into the Unpopped or Baracuda trees.
 [dependencies]
-unpopped = "0.45.12"
-unpopped-cpu-c = "0.45.12"
-unpopped-vocab = "0.45.12"
-baracuda-cuda-emit = { version = "0.45.0", features = ["nvrtc"] }
-baracuda-driver = "0.1.0-alpha.139"
-baracuda-nvrtc = "0.1.0-alpha.139"
+unpopped = "0.75.6"
+unpopped-cpu-c = "0.75.6"
+unpopped-vocab = "0.75.6"
+baracuda-cuda-emit = { version = "0.75.1", features = ["nvrtc"] }
+baracuda-driver = "0.1.0-alpha.255"
+baracuda-nvrtc = "0.1.0-alpha.255"
 libloading = "0.9"
-vulkane = "0.21.1"
-fishstringer-slang-emit = "0.1.0"
+vulkane = "0.40.0"
+fishstringer-slang-emit = "0.21.1"
 sha2 = "0.11.0"
 serde_json = "1.0.154"
