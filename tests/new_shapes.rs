@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Emitter exercise on the shapes #74 (0.20.6) newly admitted: global Window pool,
-//! Im2Col with N=1 / C=1, and top-1 with indices. Published crates only.
+//! Im2Col with N=1 / C=1, and row sort with indices (including rows of width 1). Published crates only.
 //! GPU (CUDA emitter, NVRTC) vs the Unpopped oracle, bit-exact, NaN sentinel.
 use baracuda_driver::{Context, Device, DeviceBuffer, Module, Stream};
 use baracuda_nvrtc::Program;
@@ -172,30 +172,74 @@ fn im2col_size_one_batch_or_channel_matches_the_oracle() {
     im2col_case("ctl-n2c3", [2, 3, 5, 4], (2, 3), (1, 1), (0, 0));
 }
 
-#[test]
-fn top1_with_indices_is_refused_by_the_published_cuda_emitter() {
-    let o = OpDef::row_sort_indices("top1", F, SortOrder::Desc);
+/// Run the two-output row sort `(in0, out_val, out_idx, n_rows, k)` and compare both outputs with
+/// the oracle. This op sorts the whole row (no TopK limit), so both outputs are as wide as the input row.
+fn row_sort_case(tag: &str, rows: i64, k: i64) {
+    let o = OpDef::row_sort_indices("rs", F, SortOrder::Desc);
+    let shape = [rows, k];
+    let st = dense(&shape);
     let ops = [
-        d(&[3, 8], &[8, 1], F),
-        d(&[3, 1], &[1, 1], F),
-        d(&[3, 1], &[1, 1], ElementKind::I32),
+        d(&shape, &st, F),
+        d(&shape, &st, F),
+        d(&shape, &st, ElementKind::I32),
     ];
     let key = structure_key(OpCategory::Sorting, &ops, ArchSku::Sm89);
-    let _ = build_plan(&o, &key); // unpopped admits it
-    let r = std::panic::catch_unwind(|| generate(&o, &key, &baracuda_cuda_emit::Cuda).source);
-    let msg = r
-        .err()
-        .map(|e| e.downcast_ref::<String>().cloned().unwrap_or_default());
-    println!("TOP1 emitter result: {msg:?}");
-    // Control: a top-2 of the same op generates.
-    let ops2 = [
-        d(&[3, 8], &[8, 1], F),
-        d(&[3, 2], &[2, 1], F),
-        d(&[3, 2], &[2, 1], ElementKind::I32),
-    ];
-    let key2 = structure_key(OpCategory::Sorting, &ops2, ArchSku::Sm89);
-    let _ = build_plan(&o, &key2);
-    let ok = generate(&o, &key2, &baracuda_cuda_emit::Cuda).source;
-    assert!(!ok.is_empty());
-    assert!(msg.is_some(), "emitter now accepts top-1");
+    let plan = build_plan(&o, &key);
+    let n = (rows * k) as usize;
+    // Ties (so stability shows) and one NaN (which sorts first when descending).
+    let mut x: Vec<f32> = (0..n).map(|i| (i * 5 % 4) as f32 - 1.0).collect();
+    x[n / 2] = f32::NAN;
+    let want = evaluate(&plan, &ops, &[TypedBuffer::from_f32(&shape, &x)], &[]);
+    let kern = generate(&o, &key, &baracuda_cuda_emit::Cuda);
+
+    baracuda_driver::init().unwrap();
+    let dev = Device::get(0).unwrap();
+    let (maj, min) = dev.compute_capability().unwrap();
+    let arch = format!("--gpu-architecture=compute_{maj}{min}");
+    let ptx = Program::compile(&kern.source, "k.cu", &[&arch]).expect("nvrtc");
+    let ctx = Context::new(&dev).unwrap();
+    let stream = Stream::new(&ctx).unwrap();
+    let module = Module::load_ptx(&ctx, &ptx).unwrap();
+    let f = module.get_function(&kern.name).unwrap();
+    let d_in = DeviceBuffer::<f32>::new(&ctx, n).unwrap();
+    let d_val = DeviceBuffer::<f32>::new(&ctx, n).unwrap();
+    let d_idx = DeviceBuffer::<i32>::new(&ctx, n).unwrap();
+    d_in.copy_from_host(&x).unwrap();
+    d_val
+        .copy_from_host(&vec![f32::from_bits(0x7fc0_dead); n])
+        .unwrap();
+    d_idx.copy_from_host(&vec![-7; n]).unwrap();
+    let (ip, vp, xp) = (d_in.as_raw(), d_val.as_raw(), d_idx.as_raw());
+    unsafe {
+        f.launch()
+            .grid((1, 1, 1))
+            .block((128, 1, 1))
+            .stream(&stream)
+            .arg(&ip)
+            .arg(&vp)
+            .arg(&xp)
+            .arg(&rows)
+            .arg(&k)
+            .launch()
+            .unwrap();
+    }
+    stream.synchronize().unwrap();
+    let mut val = vec![0f32; n];
+    let mut idx = vec![0i32; n];
+    d_val.copy_to_host(&mut val).unwrap();
+    d_idx.copy_to_host(&mut idx).unwrap();
+    check(tag, &val, &want[0]);
+    // The oracle tags this buffer with the value dtype but stores i32 bytes, so read the bytes.
+    let want_idx: Vec<i32> = want[1].bytes[..4 * n]
+        .chunks_exact(4)
+        .map(|b| i32::from_le_bytes(b.try_into().unwrap()))
+        .collect();
+    assert_eq!(idx, want_idx, "{tag}: indices");
+}
+
+#[test]
+fn row_sort_with_indices_matches_the_oracle() {
+    row_sort_case("w1", 3, 1);
+    row_sort_case("w2", 3, 2);
+    row_sort_case("w8", 3, 8);
 }
