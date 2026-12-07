@@ -1,5 +1,11 @@
 # Changelog
 
+## `0.0.21` — every dependency repinned: `vulkane` 0.42.0, `unpopped` 0.75.9; the emitter-version table matches the lockfile
+
+Tests: `new_shapes` replaces the "top-1 is refused" assertion (a full row sort given a width-1 output, which the published CUDA emitter now generates) with a GPU row sort with indices checked against the oracle at widths 1, 2 and 8; `profile` plants its declined row instead of relying on Slang declining `erf`, which it no longer does.
+
+No API change. Repinned: `unpopped`, `unpopped-cpu-c`, `unpopped-vocab` 0.75.9; `vulkane` 0.42.0 (breaking upstream; the harness needed no source change); `fishstringer-slang-emit` 0.21.2; `baracuda-driver` and `baracuda-nvrtc` 0.1.0-alpha.256; `serde_json` 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650). `EMITTER_VERSIONS` in `src/ledger.rs` was stale against the lockfile (0.45.12 / 0.1.0 / 0.45.0), so `emitter_versions_match_the_lockfile` failed; it now names 0.75.9 / 0.21.2 / 0.75.1.
+
 ## `0.0.20` — launch cases, leg B: a Shared histogram with barriers and atomics, and 3-D ids, on every Vulkan device; `unpopped` repinned to 0.75.8
 
 Tests only; no exported API. `tests/launch_vulkan.rs` gains the Shared-memory histogram (barriers and atomics) and 3-D thread and block ids, each compared against the oracle on every Vulkan device through Vulkane's public API. Repinned: `unpopped`, `unpopped-cpu-c`, `unpopped-vocab` 0.75.8.

@@ -94,28 +94,31 @@ fn hotspot_finds_the_planted_outlier_and_only_it() {
     assert!(hotspots(&flat, 3.0).is_empty());
 }
 
-/// The corpus must contain a decline (Slang has no erf), and it must be reported, not hidden or
-/// counted into the hotspot median.
+/// A declined row is excluded from the hotspots. The decline is planted, because which ops the
+/// published emitters decline changes between releases (Slang's `erf` stopped declining).
 #[test]
-fn declines_are_recorded_and_excluded_from_hotspots() {
-    let p = profile_unary(1);
-    let erf = p
-        .iter()
-        .find(|r| r.op == "erf")
-        .expect("erf is in the corpus");
-    let slang = erf.emitters.iter().find(|e| e.emitter == "slang").unwrap();
-    assert!(
-        slang.declined.as_deref().is_some_and(|d| d.contains("erf")),
-        "{slang:?}"
-    );
-    let relu = p.iter().find(|r| r.op == "relu").unwrap();
-    assert!(
-        relu.emitters.iter().all(|e| e.declined.is_none()),
-        "control: relu emits everywhere"
-    );
-    assert!(hotspots(&p, 3.0)
-        .iter()
-        .all(|h| !(h.op == "erf" && h.emitter == "slang")));
+fn declined_rows_are_excluded_from_hotspots() {
+    let mut ps: Vec<_> = (0..9)
+        .map(|i| synthetic(&format!("op{i}"), [100, 200, 300]))
+        .collect();
+    ps.push(synthetic("slow", [100, 2000, 300]));
+    // Control: while it has source, the slow row is a hotspot.
+    assert_eq!(hotspots(&ps, 3.0).len(), 1);
+    let row = &mut ps.last_mut().unwrap().emitters[1];
+    row.declined = Some("planted decline".into());
+    row.source_hash = None;
+    row.source_bytes = 0;
+    assert!(hotspots(&ps, 3.0).is_empty());
+}
+
+/// Every real row records exactly one of a source hash or a decline text.
+#[test]
+fn every_row_has_source_or_a_decline() {
+    for p in profile_unary(1) {
+        for e in &p.emitters {
+            assert_ne!(e.source_hash.is_some(), e.declined.is_some(), "{e:?}");
+        }
+    }
 }
 
 fn corpora() -> [(&'static str, Vec<OpProfile>); 2] {
