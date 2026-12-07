@@ -1,5 +1,9 @@
 # Changelog
 
+## `0.0.20` — launch cases, leg B: a Shared histogram with barriers and atomics, and 3-D ids, on every Vulkan device; `unpopped` repinned to 0.75.8
+
+Tests only; no exported API. `tests/launch_vulkan.rs` gains the Shared-memory histogram (barriers and atomics) and 3-D thread and block ids, each compared against the oracle on every Vulkan device through Vulkane's public API. Repinned: `unpopped`, `unpopped-cpu-c`, `unpopped-vocab` 0.75.8.
+
 ## `0.0.19` — launch cases: the oracle's `run_launch` against the C emitter and the Slang emitter on Vulkan; every dependency repinned
 
 Tests only; no exported API. `tests/launch_cases.rs` runs the shared launch-case corpus (strided, pitched, flipped and broadcast views, odd blocks, grids), a Shared-memory histogram with barriers and 3-D thread and block ids through the oracle and through the reference C emitter compiled by a host C compiler, and requires byte agreement. `tests/launch_vulkan.rs` does the same against the Slang emitter on every Vulkan device through Vulkane's public API (needs `slangc` and a Vulkan driver; a case Slang declines to lower is counted, not failed).

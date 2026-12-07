@@ -10,10 +10,17 @@ use std::path::PathBuf;
 
 use fishstringer_slang_emit::Slang;
 use unpopped::backend::Backend;
-use unpopped::kernel::{BufferRole, ParamKind};
+use unpopped::exec::{AllocDecl, ExecId, Extent, LaunchShape, MemorySpace, Scope};
+use unpopped::ir::{BinaryOp, ScalarExpr};
+use unpopped::kernel::{
+    AtomicOp, Block, BufferRole, KernelFn, LocalDecl, Param, ParamKind, Place, Stmt,
+};
 use unpopped::launch_cases::{launch_cases, LaunchCase};
 use unpopped::oracle::kernel_eval::KernelArg;
+use unpopped::oracle::kernel_launch::run_launch;
+use unpopped::oracle::TypedBuffer;
 use unpopped_harness::vulkan::{slang_to_spirv, vulkan_devices};
+use unpopped_vocab::ElementKind;
 use vulkane::safe::{
     AccessFlags, ApiVersion, Buffer, BufferCreateInfo, BufferUsage, CommandPool, ComputePipeline,
     DescriptorPool, DescriptorPoolSize, DescriptorSetLayout, DescriptorSetLayoutBinding,
@@ -28,6 +35,27 @@ mod cc;
 #[path = "launch_support/kernel_run.rs"]
 mod kernel_run;
 
+/// A launch case, from the shared corpus or built here (`LaunchCase` is non-exhaustive, so it cannot be built here).
+struct Case {
+    name: String,
+    kernel: KernelFn,
+    args: Vec<KernelArg>,
+    expected: Vec<(usize, TypedBuffer)>,
+    ulps: u64,
+}
+
+impl From<LaunchCase> for Case {
+    fn from(c: LaunchCase) -> Self {
+        Case {
+            name: c.name,
+            kernel: c.kernel,
+            args: c.args,
+            expected: c.expected,
+            ulps: c.ulps,
+        }
+    }
+}
+
 fn work() -> PathBuf {
     std::env::temp_dir().join("unpopped-harness-launch-vulkan")
 }
@@ -37,7 +65,7 @@ fn ve<E: std::fmt::Display>(what: &'static str) -> impl FnOnce(E) -> String {
 }
 
 /// Run `case` on compute device `dev` and return the bytes of every buffer parameter, by parameter index.
-fn run_on_device(dev: usize, case: &LaunchCase) -> Result<Vec<(usize, Vec<u8>)>, String> {
+fn run_on_device(dev: usize, case: &Case) -> Result<Vec<(usize, Vec<u8>)>, String> {
     let g = Slang
         .lower_kernel(&case.kernel)
         .map_err(|e| format!("DECLINED {e:?}"))?;
@@ -217,7 +245,7 @@ fn run_on_device(dev: usize, case: &LaunchCase) -> Result<Vec<(usize, Vec<u8>)>,
 }
 
 /// A case's written buffers on a device, judged against the oracle's; `Err` names what differs.
-fn judge(dev: usize, case: &LaunchCase) -> Result<(), String> {
+fn judge(dev: usize, case: &Case) -> Result<(), String> {
     let got = run_on_device(dev, case)?;
     for (idx, want) in &case.expected {
         let bytes = &got
@@ -252,7 +280,7 @@ fn every_shared_launch_case_agrees_on_every_vulkan_device() {
     assert!(!devs.is_empty(), "no Vulkan compute device");
     let (mut failed, mut declined) = (Vec::new(), Vec::new());
     for (d, name) in devs.iter().enumerate() {
-        for case in launch_cases() {
+        for case in launch_cases().into_iter().map(Case::from) {
             match judge(d, &case) {
                 Ok(()) => println!("{name}: {} ok", case.name),
                 // A case the emitter declines by name is a gap report, not a disagreement: counted and printed.
@@ -267,6 +295,213 @@ fn every_shared_launch_case_agrees_on_every_vulkan_device() {
     // Every device and case is run before any is judged.
     assert!(failed.is_empty(), "{failed:#?}");
     let total = devs.len() * launch_cases().len();
+    println!("declined {} of {total} runs: {declined:?}", declined.len());
+    assert!(
+        declined.len() < total,
+        "every run was declined: nothing was compared"
+    );
+}
+
+// ---- Synchronisation and id cases: Shared memory, barriers, atomics and 3-D ids ----
+
+const I32: ElementKind = ElementKind::I32;
+const U32: ElementKind = ElementKind::U32;
+
+fn tid() -> ScalarExpr {
+    ScalarExpr::Exec(ExecId::ThreadIdx(0))
+}
+
+fn u(v: i64) -> ScalarExpr {
+    ScalarExpr::ConstInt(i128::from(v), U32)
+}
+
+fn ci(v: i64) -> ScalarExpr {
+    ScalarExpr::ConstInt(i128::from(v), I32)
+}
+
+fn ibuf(vals: &[i32]) -> TypedBuffer {
+    let bytes: Vec<u8> = vals.iter().flat_map(|v| v.to_le_bytes()).collect();
+    TypedBuffer::new(I32, vec![vals.len() as i64], vec![1], bytes)
+}
+
+fn shared_cell(index: ScalarExpr) -> Place {
+    Place::Alloc { alloc: 0, index }
+}
+
+fn out_at(index: ScalarExpr) -> Place {
+    Place::Logical {
+        buffer: 0,
+        coords: vec![index],
+    }
+}
+
+/// `kernel` and `args` as a case whose expected bytes are the oracle's `run_launch` result.
+fn oracle_case(name: &str, kernel: KernelFn, args: Vec<KernelArg>) -> Case {
+    let mut done = args.clone();
+    run_launch(&kernel, &mut done).expect("the oracle finishes this launch");
+    let expected = kernel
+        .params
+        .iter()
+        .zip(&done)
+        .enumerate()
+        .filter_map(|(i, (p, a))| match (&p.kind, a) {
+            (ParamKind::Buffer { role, .. }, KernelArg::Buffer(b)) if *role != BufferRole::Read => {
+                Some((i, b.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    Case {
+        name: name.to_string(),
+        kernel,
+        args,
+        expected,
+        ulps: 0,
+    }
+}
+
+/// Each thread counts itself into bin `min(tid, 3)` of a Shared histogram; thread `t < 4` then adds the bin to
+/// `out[t]`. Two barriers: after the zeroing, and before the read. Shared cells and atomics on Shared and global.
+fn histogram_case(threads: u32, blocks: u32) -> Case {
+    let zero = Stmt::If {
+        cond: ScalarExpr::Binary(BinaryOp::CmpLt, Box::new(tid()), Box::new(u(1))),
+        then: Block(
+            (0..4)
+                .map(|b| Stmt::Store {
+                    place: shared_cell(u(b)),
+                    value: ci(0),
+                })
+                .collect(),
+        ),
+        els: Block(vec![]),
+    };
+    // `min(tid, 3)` as an `If`: the Slang emitter lowers only the comparison `BinaryOp`s, not `Min`.
+    let count = Stmt::If {
+        cond: ScalarExpr::Binary(BinaryOp::CmpLt, Box::new(tid()), Box::new(u(3))),
+        then: Block(vec![Stmt::atomic_rmw(
+            AtomicOp::Add,
+            shared_cell(tid()),
+            ci(1),
+        )]),
+        els: Block(vec![Stmt::atomic_rmw(
+            AtomicOp::Add,
+            shared_cell(u(3)),
+            ci(1),
+        )]),
+    };
+    let publish = Stmt::If {
+        cond: ScalarExpr::Binary(BinaryOp::CmpLt, Box::new(tid()), Box::new(u(4))),
+        then: Block(vec![
+            Stmt::Load {
+                local: 0,
+                place: shared_cell(tid()),
+            },
+            Stmt::atomic_rmw(AtomicOp::Add, out_at(tid()), ScalarExpr::Local(0)),
+        ]),
+        els: Block(vec![]),
+    };
+    let body = vec![
+        zero,
+        Stmt::barrier(Scope::Block),
+        count,
+        Stmt::barrier(Scope::Block),
+        publish,
+    ];
+    let mut k = KernelFn::new(
+        "h",
+        I32,
+        vec![Param::buffer("out", I32, BufferRole::ReadWrite, Some(1))],
+        vec![LocalDecl::scalar(I32)],
+        Block(body),
+    )
+    .with_allocs(vec![AllocDecl::new(
+        "bins",
+        MemorySpace::Shared,
+        I32,
+        Extent::Static(4),
+    )]);
+    k.launch = Some(LaunchShape::new([threads, 1, 1], [blocks, 1, 1]));
+    oracle_case(
+        &format!("hist_{threads}x{blocks}"),
+        k,
+        vec![KernelArg::Buffer(ibuf(&[100, 200, 300, 400]))],
+    )
+}
+
+/// Every thread writes `1 + tx + 10 ty + 100 tz + 1000 bx + 10000 by` at its linear id, so a swapped axis changes bytes.
+fn ids_3d_case() -> Case {
+    let id = |e: ExecId| ScalarExpr::Exec(e);
+    let add = |a, b| ScalarExpr::Add(Box::new(a), Box::new(b));
+    let mul = |a, b| ScalarExpr::Mul(Box::new(a), Box::new(b));
+    let block_lin = add(
+        id(ExecId::ThreadIdx(0)),
+        mul(
+            id(ExecId::BlockDim(0)),
+            add(
+                id(ExecId::ThreadIdx(1)),
+                mul(id(ExecId::BlockDim(1)), id(ExecId::ThreadIdx(2))),
+            ),
+        ),
+    );
+    let grid_lin = add(
+        id(ExecId::BlockIdx(0)),
+        mul(id(ExecId::GridDim(0)), id(ExecId::BlockIdx(1))),
+    );
+    let nt = mul(
+        id(ExecId::BlockDim(0)),
+        mul(id(ExecId::BlockDim(1)), id(ExecId::BlockDim(2))),
+    );
+    let at = add(mul(grid_lin, nt), block_lin);
+    let code = [
+        (ExecId::ThreadIdx(0), 1),
+        (ExecId::ThreadIdx(1), 10),
+        (ExecId::ThreadIdx(2), 100),
+        (ExecId::BlockIdx(0), 1000),
+        (ExecId::BlockIdx(1), 10000),
+    ]
+    .into_iter()
+    .fold(u(1), |acc, (e, w)| add(acc, mul(id(e), u(w))));
+    let mut k = KernelFn::new(
+        "ids",
+        U32,
+        vec![Param::buffer("o", U32, BufferRole::Write, Some(1))],
+        vec![],
+        Block(vec![Stmt::Store {
+            place: out_at(at),
+            value: code,
+        }]),
+    );
+    k.launch = Some(LaunchShape::new([4, 3, 2], [2, 3, 1]));
+    let n = 4 * 3 * 2 * 2 * 3;
+    let out = TypedBuffer::new(U32, vec![n], vec![1], vec![0; 4 * n as usize]);
+    oracle_case("ids_3d", k, vec![KernelArg::Buffer(out)])
+}
+
+#[test]
+fn shared_barrier_atomic_and_3d_id_cases_agree_on_every_vulkan_device() {
+    let devs = vulkan_devices().unwrap();
+    assert!(!devs.is_empty(), "no Vulkan compute device");
+    let cases = vec![
+        histogram_case(8, 1),
+        histogram_case(12, 3),
+        histogram_case(4, 2),
+        ids_3d_case(),
+    ];
+    let (mut failed, mut declined) = (Vec::new(), Vec::new());
+    for (d, name) in devs.iter().enumerate() {
+        for case in &cases {
+            match judge(d, case) {
+                Ok(()) => println!("{name}: {} ok", case.name),
+                Err(e) if e.starts_with("DECLINED") => {
+                    println!("{name}: {} {e}", case.name);
+                    declined.push(format!("{name}: {}", case.name));
+                }
+                Err(e) => failed.push(format!("{name}: {} -> {e}", case.name)),
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+    let total = devs.len() * cases.len();
     println!("declined {} of {total} runs: {declined:?}", declined.len());
     assert!(
         declined.len() < total,
