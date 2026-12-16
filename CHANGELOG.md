@@ -1,5 +1,9 @@
 # Changelog
 
+## `0.0.22` — launch cases on Vulkan: the driver beside every result, and devices selectable by name
+
+Tests only; no exported API. `tests/launch_vulkan.rs` prints each device with its vendor id and driver version as the driver reports them, and `UNPOPPED_VK_DEVICE` (a substring of the device name) runs on the named device only; a name that matches no device fails. Measured 2026-12-16 on the self-hosted box under `Global\gpu-run`, Windows 11, `slangc` 1.4.350.0 SDK: NVIDIA GeForce RTX 4070 Laptop GPU (driver 621.47, raw 0x9b4bc000) and AMD Radeon 610M, 28 of 30 device runs agree with the oracle; the other 2 are `div_f32`, which the Slang emitter declines to lower on both devices. None disagree.
+
 ## `0.0.21` — every dependency repinned: `vulkane` 0.42.0, `unpopped` 0.75.9; the emitter-version table matches the lockfile
 
 Tests: `new_shapes` replaces the "top-1 is refused" assertion (a full row sort given a width-1 output, which the published CUDA emitter now generates) with a GPU row sort with indices checked against the oracle at widths 1, 2 and 8; `profile` plants its declined row instead of relying on Slang declining `erf`, which it no longer does.
