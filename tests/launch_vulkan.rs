@@ -274,12 +274,58 @@ fn judge(dev: usize, case: &Case) -> Result<(), String> {
     Ok(())
 }
 
+/// The Vulkan compute devices to run on, as `(index, label)`. The label carries the device name and the driver as the
+/// driver reports them, so a number printed beside it is a measurement of that driver. `UNPOPPED_VK_DEVICE` (a
+/// case-sensitive substring of the device name) selects devices by name instead of running on all of them; naming a
+/// device that is not there is a failure, not a skip.
+fn selected_devices() -> Vec<(usize, String)> {
+    let names = vulkan_devices().unwrap();
+    assert!(!names.is_empty(), "no Vulkan compute device");
+    let inst = Instance::new(InstanceCreateInfo {
+        application_name: Some("unpopped-harness-launch"),
+        api_version: ApiVersion::V1_0,
+        ..Default::default()
+    })
+    .expect("instance");
+    let physical: Vec<_> = inst
+        .enumerate_physical_devices()
+        .expect("enumerate")
+        .into_iter()
+        .filter(|pd| pd.find_queue_family(QueueFlags::COMPUTE).is_some())
+        .collect();
+    let want = std::env::var("UNPOPPED_VK_DEVICE").ok();
+    let out: Vec<(usize, String)> = names
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| want.as_ref().is_none_or(|w| n.contains(w.as_str())))
+        .map(|(i, n)| {
+            let p = physical[i].properties();
+            let raw = p.driver_version();
+            // NVIDIA packs its driver as major(10 bits).minor(8 bits).…; other vendors are left raw.
+            let shown = if p.vendor_id() == 0x10de {
+                format!("{}.{}", raw >> 22, (raw >> 14) & 0xff)
+            } else {
+                format!("{raw:#x}")
+            };
+            (
+                i,
+                format!("{n} [vendor={:#x} driver={shown}]", p.vendor_id()),
+            )
+        })
+        .collect();
+    assert!(
+        !out.is_empty(),
+        "UNPOPPED_VK_DEVICE={want:?} names none of {names:?}"
+    );
+    out
+}
+
 #[test]
 fn every_shared_launch_case_agrees_on_every_vulkan_device() {
-    let devs = vulkan_devices().unwrap();
-    assert!(!devs.is_empty(), "no Vulkan compute device");
+    let devs = selected_devices();
     let (mut failed, mut declined) = (Vec::new(), Vec::new());
-    for (d, name) in devs.iter().enumerate() {
+    for (d, name) in &devs {
+        let d = *d;
         for case in launch_cases().into_iter().map(Case::from) {
             match judge(d, &case) {
                 Ok(()) => println!("{name}: {} ok", case.name),
@@ -479,8 +525,7 @@ fn ids_3d_case() -> Case {
 
 #[test]
 fn shared_barrier_atomic_and_3d_id_cases_agree_on_every_vulkan_device() {
-    let devs = vulkan_devices().unwrap();
-    assert!(!devs.is_empty(), "no Vulkan compute device");
+    let devs = selected_devices();
     let cases = vec![
         histogram_case(8, 1),
         histogram_case(12, 3),
@@ -488,7 +533,8 @@ fn shared_barrier_atomic_and_3d_id_cases_agree_on_every_vulkan_device() {
         ids_3d_case(),
     ];
     let (mut failed, mut declined) = (Vec::new(), Vec::new());
-    for (d, name) in devs.iter().enumerate() {
+    for (d, name) in &devs {
+        let d = *d;
         for case in &cases {
             match judge(d, case) {
                 Ok(()) => println!("{name}: {} ok", case.name),
