@@ -267,6 +267,32 @@ fn judge(dev: usize, case: &Case) -> Result<(), String> {
                 case.ulps,
             );
         });
+        if r.is_err() && case.name == "div_f32_many" {
+            let f =
+                |b: &[u8], i: usize| f32::from_le_bytes(b[4 * i..4 * i + 4].try_into().unwrap());
+            let (KernelArg::Buffer(ta), KernelArg::Buffer(tb)) = (&case.args[0], &case.args[1])
+            else {
+                unreachable!()
+            };
+            let (mut inr, mut outr) = (0, 0);
+            for i in 0..bytes.len() / 4 {
+                let (g, w) = (f(bytes, i), f(&want.bytes, i));
+                if g.to_bits() != w.to_bits() && !(g.is_nan() && w.is_nan()) {
+                    let (x, y) = (f(&ta.bytes, i), f(&tb.bytes, i));
+                    let lim = |v: f32| v.abs() >= 7.888609e-31 && v.abs() <= 1.2676506e30;
+                    let inside = lim(x) && lim(y) && lim(x / y);
+                    if inside {
+                        inr += 1
+                    } else {
+                        outr += 1
+                    }
+                    if inside || inr + outr < 6 {
+                        println!("DIFF i={i} a={x:e} b={y:e} got={g:e} want={w:e} inside={inside}");
+                    }
+                }
+            }
+            println!("DIFF inside-range {inr}, outside-range {outr}");
+        }
         if r.is_err() {
             return Err(format!("{}: written buffer {idx} differs", case.name));
         }
@@ -523,6 +549,266 @@ fn ids_3d_case() -> Case {
     oracle_case("ids_3d", k, vec![KernelArg::Buffer(out)])
 }
 
+/// A buffer with a record range: `a` holds `n = 5` records, 8 threads each read `a[tid]` only where `tid < n` (the
+/// masked load does not touch memory where the mask is false, so the 3 threads past the end read nothing) and take
+/// `-7` otherwise; `o[tid] = v + 1` is stored only where `tid < n`, so `o[5..8]` keeps its sentinel `99`.
+fn buffer_range_case() -> Case {
+    let lt_n = ScalarExpr::Binary(
+        BinaryOp::CmpLt,
+        Box::new(tid()),
+        Box::new(ScalarExpr::Local(0)),
+    );
+    let at = |b| Place::Logical {
+        buffer: b,
+        coords: vec![tid()],
+    };
+    let mut k = KernelFn::new(
+        "buffer_range",
+        I32,
+        vec![
+            Param::buffer("a", I32, BufferRole::Read, Some(1)),
+            Param::buffer("o", I32, BufferRole::Write, Some(1)),
+            Param::scalar("n", U32, 0),
+        ],
+        vec![LocalDecl::scalar(U32), LocalDecl::scalar(I32)],
+        Block(vec![
+            Stmt::MaskedLoad {
+                local: 1,
+                place: at(0),
+                mask: lt_n.clone(),
+                fill: ci(-7),
+            },
+            Stmt::MaskedStore {
+                place: at(1),
+                value: ScalarExpr::Add(Box::new(ScalarExpr::Local(1)), Box::new(ci(1))),
+                mask: lt_n,
+            },
+        ]),
+    );
+    k.launch = Some(LaunchShape::new([8, 1, 1], [1, 1, 1]));
+    let a = ibuf(&[10, 20, 30, 40, 50]);
+    let o = ibuf(&[99; 8]);
+    oracle_case(
+        "buffer_range_i32",
+        k,
+        vec![
+            KernelArg::Buffer(a),
+            KernelArg::Buffer(o),
+            KernelArg::Int(5),
+        ],
+    )
+}
+
+/// `o[i] = a[i] / b[i]` over 32768 operand pairs: random normals over a wide exponent range, exact and near-exact
+/// quotients, powers of two, zeros, infinities and NaN. The oracle divides in IEEE round-to-nearest-even, so any 1-ULP
+/// device divide shows as a difference (`ulps` 0, NaN against the canonical NaN is the buffer comparison's rule).
+fn div_f32_many_case() -> Case {
+    const N: usize = 32768;
+    let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut next = move || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x
+    };
+    let f = |bits: u64| f32::from_bits(bits as u32);
+    // Keep a pair when the divide is specified to be correctly rounded: an operand that is zero, infinite or NaN (the
+    // plain `/` is exact there), or both operands and the quotient finite and within 2^-100 ..= 2^100 in magnitude.
+    let lim = |v: f32| v.abs() >= 7.888609e-31 && v.abs() <= 1.2676506e30;
+    let keep = |p: f32, q: f32| {
+        !(p.is_finite() && q.is_finite() && p != 0.0 && q != 0.0)
+            || (lim(p) && lim(q) && lim(p / q))
+    };
+    let mut a = Vec::with_capacity(N);
+    let mut b = Vec::with_capacity(N);
+    let specials = [
+        0.0f32,
+        -0.0,
+        1.0,
+        -1.0,
+        2.0,
+        3.0,
+        0.1,
+        7.0,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NAN,
+        f32::MAX,
+        f32::MIN_POSITIVE,
+        1e-45,
+        1e30,
+        1e-30,
+    ];
+    for &p in &specials {
+        for &q in &specials {
+            if keep(p, q) {
+                a.push(p);
+                b.push(q);
+            }
+        }
+    }
+    while a.len() < N {
+        let r = next();
+        let (pa, pb) = match r % 4 {
+            // wide exponent, random mantissa
+            0 => (f(next() & 0x7FFF_FFFF | 0x0080_0000 & next()), f(next())),
+            // exponents inside the range the sequence is proven for
+            1 => (
+                f32::from_bits((((next() % 200) + 27) as u32) << 23 | (next() as u32 & 0x7F_FFFF)),
+                f32::from_bits((((next() % 200) + 27) as u32) << 23 | (next() as u32 & 0x7F_FFFF)),
+            ),
+            // a product divided by one factor: an exact or one-ulp-away quotient
+            2 => {
+                let m = f32::from_bits(
+                    ((((next() % 40) + 100) as u32) << 23) | (next() as u32 & 0x7F_FFFF),
+                );
+                let n = f32::from_bits(
+                    ((((next() % 40) + 100) as u32) << 23) | (next() as u32 & 0x7F_FFFF),
+                );
+                (m * n, n)
+            }
+            _ => (
+                f32::from_bits(
+                    ((((next() % 10) + 123) as u32) << 23) | (next() as u32 & 0x7F_FFFF),
+                ),
+                f32::from_bits(
+                    ((((next() % 10) + 123) as u32) << 23) | (next() as u32 & 0x7F_FFFF),
+                ),
+            ),
+        };
+        if keep(pa, pb) {
+            a.push(if r & 0x100 != 0 { -pa } else { pa });
+            b.push(if r & 0x200 != 0 { -pb } else { pb });
+        }
+    }
+    let fbuf = |v: &[f32]| {
+        let bytes: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
+        TypedBuffer::new(ElementKind::F32, vec![v.len() as i64], vec![1], bytes)
+    };
+    let id = ScalarExpr::Add(
+        Box::new(ScalarExpr::Mul(
+            Box::new(ScalarExpr::Exec(ExecId::BlockIdx(0))),
+            Box::new(ScalarExpr::Exec(ExecId::BlockDim(0))),
+        )),
+        Box::new(tid()),
+    );
+    let at = |buffer| Place::Logical {
+        buffer,
+        coords: vec![id.clone()],
+    };
+    let mut k = KernelFn::new(
+        "div_many",
+        ElementKind::F32,
+        vec![
+            Param::buffer("a", ElementKind::F32, BufferRole::Read, Some(1)),
+            Param::buffer("b", ElementKind::F32, BufferRole::Read, Some(1)),
+            Param::buffer("o", ElementKind::F32, BufferRole::Write, Some(1)),
+        ],
+        vec![
+            LocalDecl::scalar(ElementKind::F32),
+            LocalDecl::scalar(ElementKind::F32),
+        ],
+        Block(vec![
+            Stmt::Load {
+                local: 0,
+                place: at(0),
+            },
+            Stmt::Load {
+                local: 1,
+                place: at(1),
+            },
+            Stmt::Store {
+                place: at(2),
+                value: ScalarExpr::Div(
+                    Box::new(ScalarExpr::Local(0)),
+                    Box::new(ScalarExpr::Local(1)),
+                ),
+            },
+        ]),
+    );
+    k.launch = Some(LaunchShape::new([(N / 256) as u32, 1, 1], [256, 1, 1]));
+    let o = fbuf(&vec![0.0; N]);
+    oracle_case(
+        "div_f32_many",
+        k,
+        vec![
+            KernelArg::Buffer(fbuf(&a)),
+            KernelArg::Buffer(fbuf(&b)),
+            KernelArg::Buffer(o),
+        ],
+    )
+}
+
+/// `AtomicCasWeak` as a plain `InterlockedCompareExchange`: one thread, `c = [5, 0, 0, 0, 0]`. The first weak CAS
+/// (expect 5, desire 9) matches, so it stores: `old` 5, `stored` true, `c[0]` 9. The second (expect 5, desire 11) finds 9:
+/// `old` 9, `stored` false, `c[0]` unchanged. Written to `c[1..5]`. Expected bytes are written by hand, not taken from the
+/// oracle, whose weak CAS fails the first store on purpose.
+fn cas_weak_case() -> Case {
+    use unpopped::kernel::MemoryOrder;
+    let cell = |i: i64| Place::Logical {
+        buffer: 0,
+        coords: vec![u(i)],
+    };
+    let weak = |expected: i64, desired: i64, old: u32, stored: u32| Stmt::AtomicCasWeak {
+        place: cell(0),
+        expected: u(expected),
+        desired: u(desired),
+        old: Some(old),
+        stored,
+        order: MemoryOrder::Relaxed,
+        failure: MemoryOrder::Relaxed,
+        scope: Scope::Device,
+    };
+    let flag = |at: i64, stored: u32| Stmt::If {
+        cond: ScalarExpr::Local(stored),
+        then: Block(vec![Stmt::Store {
+            place: cell(at),
+            value: u(1),
+        }]),
+        els: Block(vec![Stmt::Store {
+            place: cell(at),
+            value: u(0),
+        }]),
+    };
+    let mut k = KernelFn::new(
+        "cas_weak",
+        U32,
+        vec![Param::buffer("c", U32, BufferRole::ReadWrite, Some(1))],
+        vec![
+            LocalDecl::scalar(U32),
+            LocalDecl::scalar(ElementKind::Bool),
+            LocalDecl::scalar(U32),
+            LocalDecl::scalar(ElementKind::Bool),
+        ],
+        Block(vec![
+            weak(5, 9, 0, 1),
+            Stmt::Store {
+                place: cell(1),
+                value: ScalarExpr::Local(0),
+            },
+            flag(2, 1),
+            weak(5, 11, 2, 3),
+            Stmt::Store {
+                place: cell(3),
+                value: ScalarExpr::Local(2),
+            },
+            flag(4, 3),
+        ]),
+    );
+    k.launch = Some(LaunchShape::new([1, 1, 1], [1, 1, 1]));
+    let ubuf = |v: &[u32]| {
+        let bytes: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
+        TypedBuffer::new(U32, vec![v.len() as i64], vec![1], bytes)
+    };
+    Case {
+        name: "cas_weak_u32".to_string(),
+        kernel: k,
+        args: vec![KernelArg::Buffer(ubuf(&[5, 0, 0, 0, 0]))],
+        expected: vec![(0, ubuf(&[9, 5, 1, 9, 0]))],
+        ulps: 0,
+    }
+}
+
 #[test]
 fn shared_barrier_atomic_and_3d_id_cases_agree_on_every_vulkan_device() {
     let devs = selected_devices();
@@ -531,6 +817,9 @@ fn shared_barrier_atomic_and_3d_id_cases_agree_on_every_vulkan_device() {
         histogram_case(12, 3),
         histogram_case(4, 2),
         ids_3d_case(),
+        buffer_range_case(),
+        div_f32_many_case(),
+        cas_weak_case(),
     ];
     let (mut failed, mut declined) = (Vec::new(), Vec::new());
     for (d, name) in &devs {

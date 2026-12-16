@@ -1,5 +1,9 @@
 # Changelog
 
+## `0.0.23` — every dependency repinned to the latest published: `unpopped` 0.139.0, `vulkane` 0.49.1, `slang-emit` 0.31.0
+
+Tests only; no exported API. Repinned: `unpopped`, `unpopped-cpu-c`, `unpopped-vocab`, `baracuda-cuda-emit` 0.139.0; the driver and nvrtc crates alpha.281; `vulkane` 0.49.1; `slang-emit` 0.31.0. `tests/launch_vulkan.rs` gains the `buffer_range`, `div_many` and `cas_weak` cases (the ones the pinned emitter does not lower are declined by name). Version allocated by pm-assist.
+
 ## `0.0.22` — launch cases on Vulkan: the driver beside every result, and devices selectable by name
 
 Tests only; no exported API. `tests/launch_vulkan.rs` prints each device with its vendor id and driver version as the driver reports them, and `UNPOPPED_VK_DEVICE` (a substring of the device name) runs on the named device only; a name that matches no device fails. Measured 2026-12-16 on the self-hosted box under `Global\gpu-run`, Windows 11, `slangc` 1.4.350.0 SDK: NVIDIA GeForce RTX 4070 Laptop GPU (driver 621.47, raw 0x9b4bc000) and AMD Radeon 610M, 28 of 30 device runs agree with the oracle; the other 2 are `div_f32`, which the Slang emitter declines to lower on both devices. None disagree.

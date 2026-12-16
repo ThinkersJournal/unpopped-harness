@@ -19,9 +19,9 @@ use crate::Report;
 /// lockfile and fails if one of these drifts, so the string cannot go stale unnoticed.
 /// (`emitter_version` stays a string the producer supplies: Unpopped cannot ask a `Backend`.)
 pub const EMITTER_VERSIONS: [(&str, &str); 3] = [
-    ("unpopped-cpu-c", "0.75.9"),
-    ("fishstringer-slang-emit", "0.21.2"),
-    ("baracuda-cuda-emit", "0.75.1"),
+    ("unpopped-cpu-c", "0.139.0"),
+    ("fishstringer-slang-emit", "0.31.0"),
+    ("baracuda-cuda-emit", "0.139.0"),
 ];
 
 /// `"{crate} {version}"` for one of [`EMITTER_VERSIONS`].
