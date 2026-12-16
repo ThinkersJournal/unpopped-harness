@@ -1,5 +1,9 @@
 # Changelog
 
+## `0.0.24` — every dependency repinned: `unpopped` 0.143.12, `baracuda-cuda-emit` 0.143.7, `vulkane` 0.50.2, `slang-emit` 0.32.0; `CopyAsync` and lane-access launch cases
+
+Tests only; no exported API. Repinned: `unpopped`, `unpopped-cpu-c`, `unpopped-vocab` 0.143.12; `baracuda-cuda-emit` 0.143.7; the driver and nvrtc crates alpha.296; `vulkane` 0.50.2; `slang-emit` 0.32.0. `tests/launch_vulkan.rs` gains `copy_async_f32`, `lane_access_f32` and `lane_access_masked_f32`. Measured 2026-12-16 under `Global\gpu-run` (`cargo test --release --test launch_vulkan`, both tests pass): NVIDIA GeForce RTX 4070 Laptop GPU (driver 621.47) and AMD Radeon 610M (driver 0x800161) agree with the oracle on every case that lowers; `params_block_i32` is declined by name on both. Version to be allocated by pm-assist.
+
 ## `0.0.23` — every dependency repinned to the latest published: `unpopped` 0.139.0, `vulkane` 0.49.1, `slang-emit` 0.31.0
 
 Tests only; no exported API. Repinned: `unpopped`, `unpopped-cpu-c`, `unpopped-vocab`, `baracuda-cuda-emit` 0.139.0; the driver and nvrtc crates alpha.281; `vulkane` 0.49.1; `slang-emit` 0.31.0. `tests/launch_vulkan.rs` gains the `buffer_range`, `div_many` and `cas_weak` cases (the ones the pinned emitter does not lower are declined by name). Version allocated by pm-assist.

@@ -13,7 +13,7 @@ use unpopped::backend::Backend;
 use unpopped::exec::{AllocDecl, ExecId, Extent, LaunchShape, MemorySpace, Scope};
 use unpopped::ir::{BinaryOp, ScalarExpr};
 use unpopped::kernel::{
-    AtomicOp, Block, BufferRole, KernelFn, LocalDecl, Param, ParamKind, Place, Stmt,
+    AtomicOp, Block, BufferRole, CacheHint, KernelFn, LocalDecl, Param, ParamKind, Place, Stmt,
 };
 use unpopped::launch_cases::{launch_cases, LaunchCase};
 use unpopped::oracle::kernel_eval::KernelArg;
@@ -809,6 +809,147 @@ fn cas_weak_case() -> Case {
     }
 }
 
+fn fbuf(vals: &[f32]) -> TypedBuffer {
+    let bytes: Vec<u8> = vals.iter().flat_map(|v| v.to_le_bytes()).collect();
+    TypedBuffer::new(ElementKind::F32, vec![vals.len() as i64], vec![1], bytes)
+}
+
+/// E14: each of 64 threads copies 4 elements of `a` into its slice of a Shared tile with `CopyAsync` (commit, wait, block
+/// barrier), then writes the second element of the slice of the thread opposite it. The Slang emitter lowers the copy as a
+/// plain per-thread loop; the barrier publishes the tile.
+fn copy_async_case() -> Case {
+    let c = |v: i128| ScalarExpr::ConstInt(v, ElementKind::U32);
+    let times4 = |e: ScalarExpr| ScalarExpr::Mul(Box::new(e), Box::new(c(4)));
+    let body = vec![
+        Stmt::CopyAsync {
+            dst: Place::Alloc {
+                alloc: 0,
+                index: times4(tid()),
+            },
+            src: Place::Logical {
+                buffer: 0,
+                coords: vec![times4(tid())],
+            },
+            elems: 4,
+            valid: None,
+            cache: CacheHint::Auto,
+            l2_prefetch: None,
+        },
+        Stmt::AsyncCommit,
+        Stmt::AsyncWait { pending: 0 },
+        Stmt::barrier(Scope::Block),
+        Stmt::Load {
+            local: 0,
+            place: Place::Alloc {
+                alloc: 0,
+                index: ScalarExpr::Add(
+                    Box::new(times4(ScalarExpr::Sub(Box::new(c(63)), Box::new(tid())))),
+                    Box::new(c(1)),
+                ),
+            },
+        },
+        Stmt::Store {
+            place: Place::Logical {
+                buffer: 1,
+                coords: vec![tid()],
+            },
+            value: ScalarExpr::Local(0),
+        },
+    ];
+    let mut k = KernelFn::new(
+        "copy_async",
+        ElementKind::F32,
+        vec![
+            Param::buffer("a", ElementKind::F32, BufferRole::Read, Some(1)),
+            Param::buffer("out", ElementKind::F32, BufferRole::Write, Some(1)),
+        ],
+        vec![LocalDecl::scalar(ElementKind::F32)],
+        Block(body),
+    )
+    .with_allocs(vec![AllocDecl::new(
+        "tile",
+        MemorySpace::Shared,
+        ElementKind::F32,
+        Extent::Static(256),
+    )]);
+    k.launch = Some(LaunchShape::new([64, 1, 1], [1, 1, 1]));
+    let a: Vec<f32> = (0..256).map(|i| i as f32 * 0.5 + 1.0).collect();
+    oracle_case(
+        "copy_async_f32",
+        k,
+        vec![
+            KernelArg::Buffer(fbuf(&a)),
+            KernelArg::Buffer(fbuf(&[0.0; 64])),
+        ],
+    )
+}
+
+/// B4: a strided `LoadLanes` under a mask (lanes 0 and 2 on, 1 and 3 off, fill 9.0) and a strided `StoreLanes` under the
+/// same mask, 32 threads each at element `tid * 8`. A masked-off store lane must leave `out` at its initial 99.
+fn lane_access_case(masked: bool) -> Case {
+    let u = |v: i128| ScalarExpr::ConstInt(v, ElementKind::U32);
+    let at = |b: u32| Place::Logical {
+        buffer: b,
+        coords: vec![ScalarExpr::Mul(Box::new(tid()), Box::new(u(8)))],
+    };
+    let (mask, fill) = if masked {
+        (Some(1), Some(2))
+    } else {
+        (None, None)
+    };
+    let body = vec![
+        Stmt::Let {
+            local: 1,
+            init: ScalarExpr::Pack(vec![u(1), u(0), u(1), u(0)]),
+        },
+        Stmt::Let {
+            local: 2,
+            init: ScalarExpr::Pack(vec![ScalarExpr::Const(9.0); 4]),
+        },
+        Stmt::LoadLanes {
+            local: 0,
+            place: at(0),
+            stride: u(2),
+            mask,
+            fill,
+        },
+        Stmt::StoreLanes {
+            place: at(1),
+            value: 0,
+            stride: u(1),
+            mask,
+        },
+    ];
+    let mut k = KernelFn::new(
+        "lanes",
+        ElementKind::F32,
+        vec![
+            Param::buffer("a", ElementKind::F32, BufferRole::Read, Some(1)),
+            Param::buffer("out", ElementKind::F32, BufferRole::Write, Some(1)),
+        ],
+        vec![
+            LocalDecl::packed(ElementKind::F32, 4),
+            LocalDecl::packed(ElementKind::U32, 4),
+            LocalDecl::packed(ElementKind::F32, 4),
+        ],
+        Block(body),
+    );
+    k.launch = Some(LaunchShape::new([32, 1, 1], [1, 1, 1]));
+    let a: Vec<f32> = (0..256).map(|i| i as f32 + 100.0).collect();
+    oracle_case(
+        if masked {
+            "lane_access_masked_f32"
+        } else {
+            "lane_access_f32"
+        },
+        k,
+        vec![
+            KernelArg::Buffer(fbuf(&a)),
+            KernelArg::Buffer(fbuf(&[99.0; 256])),
+        ],
+    )
+}
+
 #[test]
 fn shared_barrier_atomic_and_3d_id_cases_agree_on_every_vulkan_device() {
     let devs = selected_devices();
@@ -820,6 +961,9 @@ fn shared_barrier_atomic_and_3d_id_cases_agree_on_every_vulkan_device() {
         buffer_range_case(),
         div_f32_many_case(),
         cas_weak_case(),
+        copy_async_case(),
+        lane_access_case(true),
+        lane_access_case(false),
     ];
     let (mut failed, mut declined) = (Vec::new(), Vec::new());
     for (d, name) in &devs {
