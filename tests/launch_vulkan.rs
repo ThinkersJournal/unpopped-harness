@@ -16,6 +16,7 @@ use unpopped::kernel::{
     AtomicOp, Block, BufferRole, CacheHint, KernelFn, LocalDecl, Param, ParamKind, Place, Stmt,
 };
 use unpopped::launch_cases::{launch_cases, LaunchCase};
+use unpopped::mma::MmaAtom;
 use unpopped::oracle::kernel_eval::KernelArg;
 use unpopped::oracle::kernel_launch::run_launch;
 use unpopped::oracle::TypedBuffer;
@@ -116,8 +117,21 @@ fn run_pinned(dev: usize, case: &Case, pin: Option<u32>) -> Result<Vec<(usize, V
             return Err(format!("SKIPSIZE {size}: {}", subgroup_line(&physical)));
         }
     }
-    let mut feats = DeviceFeatures::new().with_shader_int64();
+    let mma = case.name.starts_with("mma");
+    let mut feats = if mma {
+        DeviceFeatures::new()
+            .with_shader_int64()
+            .with_cooperative_matrix()
+            .with_shader_float16()
+            .with_storage_buffer16_bit_access()
+            .with_vulkan_memory_model()
+    } else {
+        DeviceFeatures::new().with_shader_int64()
+    };
     let mut exts = DeviceExtensions::new();
+    if mma {
+        exts = exts.khr_cooperative_matrix();
+    }
     if pin.is_some() {
         feats = feats.chain_extension_feature(size_control_features());
         exts = exts.enable_raw("VK_EXT_subgroup_size_control");
@@ -126,7 +140,11 @@ fn run_pinned(dev: usize, case: &Case, pin: Option<u32>) -> Result<Vec<(usize, V
         .create_device(DeviceCreateInfo {
             queue_create_infos: &[QueueCreateInfo::single(qf)],
             enabled_features: Some(&feats),
-            enabled_extensions: if pin.is_some() { Some(&exts) } else { None },
+            enabled_extensions: if mma || pin.is_some() {
+                Some(&exts)
+            } else {
+                None
+            },
             ..Default::default()
         })
         .map_err(ve("create_device"))?;
@@ -993,6 +1011,182 @@ fn lane_access_case(masked: bool) -> Case {
             KernelArg::Buffer(fbuf(&[99.0; 256])),
         ],
     )
+}
+
+fn f16bits(v: f32) -> u16 {
+    // exact for the values used here: a normal f16 (|v| in 2^-14..65504) or zero
+    if v == 0.0 {
+        return 0;
+    }
+    let b = v.to_bits();
+    let sign = ((b >> 16) & 0x8000) as u16;
+    let exp = ((b >> 23) & 0xff) as i32 - 127 + 15;
+    assert!((1..31).contains(&exp), "not a normal f16: {v}");
+    assert_eq!(b & 0x1fff, 0, "not exactly an f16: {v}");
+    sign | ((exp as u16) << 10) | ((b >> 13) & 0x3ff) as u16
+}
+
+fn hbuf(vals: &[f32]) -> TypedBuffer {
+    let bytes: Vec<u8> = vals
+        .iter()
+        .flat_map(|v| f16bits(*v).to_le_bytes())
+        .collect();
+    TypedBuffer::new(ElementKind::F16, vec![vals.len() as i64], vec![1], bytes)
+}
+
+/// E15: one warp runs the dense f16-in, f32-accumulate `m16n8k16` atom (each lane loads its A, B and C fragment values from
+/// buffers and stores its D values). The Slang emitter lowers it through a 16x16x16 cooperative matrix, B zero-padded.
+fn mma_case(name: &str, a: &[f32], b: &[f32], c: &[f32]) -> Case {
+    let atom = MmaAtom::nvidia_m16n8k16_f16_f32();
+    let u = |v: i128| ScalarExpr::ConstInt(v, ElementKind::U32);
+    let at = |buf: u32, per_lane: i128, v: i128| Place::Logical {
+        buffer: buf,
+        coords: vec![ScalarExpr::Add(
+            Box::new(ScalarExpr::Mul(Box::new(tid()), Box::new(u(per_lane)))),
+            Box::new(u(v)),
+        )],
+    };
+    let frag = |alloc: u32, v: i128| Place::Alloc { alloc, index: u(v) };
+    let mut body = Vec::new();
+    let mut locals = Vec::new();
+    fn mv(
+        body: &mut Vec<Stmt>,
+        locals: &mut Vec<LocalDecl>,
+        load: Place,
+        store: Place,
+        ty: ElementKind,
+    ) {
+        let l = locals.len() as u32;
+        locals.push(LocalDecl::scalar(ty));
+        body.push(Stmt::Load {
+            local: l,
+            place: load,
+        });
+        body.push(Stmt::Store {
+            place: store,
+            value: ScalarExpr::Local(l),
+        });
+    }
+    for v in 0..8 {
+        mv(
+            &mut body,
+            &mut locals,
+            at(0, 8, v),
+            frag(0, v),
+            ElementKind::F16,
+        );
+    }
+    for v in 0..4 {
+        mv(
+            &mut body,
+            &mut locals,
+            at(1, 4, v),
+            frag(1, v),
+            ElementKind::F16,
+        );
+        mv(
+            &mut body,
+            &mut locals,
+            at(2, 4, v),
+            frag(2, v),
+            ElementKind::F32,
+        );
+    }
+    body.push(Stmt::Mma {
+        atom: atom.clone(),
+        a: 0,
+        b: 1,
+        c: 2,
+        d: 3,
+        extra: vec![],
+    });
+    for v in 0..4 {
+        mv(
+            &mut body,
+            &mut locals,
+            frag(3, v),
+            at(3, 4, v),
+            ElementKind::F32,
+        );
+    }
+    let private = |n: &str, e, len| AllocDecl::new(n, MemorySpace::Private, e, Extent::Static(len));
+    let mut k = KernelFn::new(
+        "mma",
+        ElementKind::F32,
+        vec![
+            Param::buffer("a", ElementKind::F16, BufferRole::Read, Some(1)),
+            Param::buffer("b", ElementKind::F16, BufferRole::Read, Some(1)),
+            Param::buffer("c", ElementKind::F32, BufferRole::Read, Some(1)),
+            Param::buffer("d", ElementKind::F32, BufferRole::Write, Some(1)),
+        ],
+        locals,
+        Block(body),
+    )
+    .with_allocs(vec![
+        private("fa", ElementKind::F16, 8),
+        private("fb", ElementKind::F16, 4),
+        private("fc", ElementKind::F32, 4),
+        private("fd", ElementKind::F32, 4),
+    ]);
+    k.launch = Some(LaunchShape::new([32, 1, 1], [1, 1, 1]).with_subgroup(32, 32));
+    let mut case = oracle_case(
+        name,
+        k,
+        vec![
+            KernelArg::Buffer(hbuf(a)),
+            KernelArg::Buffer(hbuf(b)),
+            KernelArg::Buffer(fbuf(c)),
+            KernelArg::Buffer(fbuf(&[0.0; 128])),
+        ],
+    );
+    case.ulps = 8;
+    case
+}
+
+#[test]
+fn a_dense_f16_mma_agrees_with_the_oracle_on_every_vulkan_device() {
+    let devs = selected_devices();
+    // positive values only, so a different summation order stays within a few ulps
+    let small = |n: usize, seed: u32| -> Vec<f32> {
+        let mut x = seed;
+        (0..n)
+            .map(|_| {
+                x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+                ((x >> 24) % 32) as f32 / 16.0
+            })
+            .collect()
+    };
+    let cases = vec![
+        mma_case(
+            "mma_f16_small",
+            &small(256, 1),
+            &small(128, 2),
+            &small(128, 3),
+        ),
+        mma_case(
+            "mma_f16_zero_acc",
+            &small(256, 4),
+            &small(128, 5),
+            &[0.0; 128],
+        ),
+        // largest finite f16 everywhere: each product is 4.29e9, each sum 6.9e10, on top of a large accumulator
+        mma_case(
+            "mma_f16_max",
+            &[65504.0; 256],
+            &[65504.0; 128],
+            &[1.0e30; 128],
+        ),
+    ];
+    let mut failed = Vec::new();
+    for (d, name) in &devs {
+        for case in &cases {
+            match judge(*d, case) {
+                Ok(()) => println!("{name}: {} ok", case.name),
+                Err(e) => failed.push(format!("{name}: {} -> {e}", case.name)),
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
 }
 
 #[test]

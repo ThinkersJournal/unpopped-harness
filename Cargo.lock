@@ -174,9 +174,9 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "fishstringer-slang-emit"
-version = "0.32.0"
+version = "0.33.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4d3165d4e5d4da031858fee7f4b75193ebd3bcbd47fdd539b920f29732d9c905"
+checksum = "35421d13ca7da66adc89cf04a2ad0a689dd1f6fbc39755a5274b5b109d47ba7c"
 dependencies = [
  "kiss-vulkan-vocab",
  "unpopped",
