@@ -1,5 +1,9 @@
 # Changelog
 
+## `0.0.27` — `slang-emit` 0.33.5 repinned; a dense f16 `Mma` launch case on Vulkan
+
+Tests only; no exported API. `fishstringer-slang-emit` is repinned to 0.33.5, and `tests/launch_vulkan.rs` gains `a_dense_f16_mma_agrees_with_the_oracle_on_every_vulkan_device` (three cases: small values, a zero accumulator, and largest-finite f16 inputs on a 1e30 accumulator; 8 ulps). The case runs a 32-thread block at the device's default subgroup size, none pinned, and the effective size was not checked. Measured 2026-12-17 under `Global\gpu-run` (unpopped 0.143.12, slang-emit 0.33.5, vulkane 0.50.2): NVIDIA GeForce RTX 4070 Laptop GPU (driver 621.47) and AMD Radeon 610M (driver 0x800161) agree with the oracle on all three. Flipping one expected byte made every run fail. Version to be allocated by pm-assist.
+
 ## `0.0.26` — CI: the deny job's cargo-deny action is repinned to the composite action's fixed defaults
 
 - CI: the `deny` job's cargo-deny action is repinned to the composite action's fixed defaults (`--all-features`, the Docker action's argument order).
