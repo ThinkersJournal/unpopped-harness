@@ -1,5 +1,9 @@
 # Changelog
 
+## `0.0.26` — CI: the deny job's cargo-deny action is repinned to the composite action's fixed defaults
+
+- CI: the `deny` job's cargo-deny action is repinned to the composite action's fixed defaults (`--all-features`, the Docker action's argument order).
+
 ## `0.0.25` — launch cases on Vulkan can pin the compute stage's subgroup size (`VK_EXT_subgroup_size_control`)
 
 Tests only; no exported API, no emitter change. `tests/launch_vulkan.rs` gains `run_pinned` (a required subgroup size on the compute pipeline, with the extension and the `subgroupSizeControl` feature enabled only when pinning) and `local_cases_agree_at_the_default_and_at_each_pinned_subgroup_size`, which runs the locally built cases at the driver's default and pinned to 32 and 64. A size the device does not list is skipped by name (`SKIPSIZE`), and each device prints what Vulkan reports about its subgroup size: the default width and the pinnable range. That is the API's statement, not a width counted inside a running shader. Measured 2026-12-17 under `Global\gpu-run` (unpopped 0.143.12, slang-emit 0.32.0, vulkane 0.50.2): NVIDIA GeForce RTX 4070 Laptop GPU (driver 621.47) default 32, pinnable 32 to 32, so the 64 pin is skipped and the default and 32 runs agree with the oracle on every case; AMD Radeon 610M (driver 0x800161) default 64, pinnable 32 to 64, and the default, 32 and 64 runs agree on every case. The `Mma` case is not in this entry: it needs `fishstringer-slang-emit` 0.33, which is not on crates.io yet, so its default and pinned runs wait for that repin. Version to be allocated by pm-assist.
