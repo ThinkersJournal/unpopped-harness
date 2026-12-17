@@ -23,10 +23,10 @@ use unpopped_harness::vulkan::{slang_to_spirv, vulkan_devices};
 use unpopped_vocab::ElementKind;
 use vulkane::safe::{
     AccessFlags, ApiVersion, Buffer, BufferCreateInfo, BufferUsage, CommandPool, ComputePipeline,
-    DescriptorPool, DescriptorPoolSize, DescriptorSetLayout, DescriptorSetLayoutBinding,
-    DescriptorType, DeviceCreateInfo, DeviceFeatures, DeviceMemory, Fence, Instance,
-    InstanceCreateInfo, MemoryPropertyFlags, PipelineLayout, PipelineStage, QueueCreateInfo,
-    QueueFlags, ShaderModule, ShaderStageFlags,
+    ComputePipelineOptions, DescriptorPool, DescriptorPoolSize, DescriptorSetLayout,
+    DescriptorSetLayoutBinding, DescriptorType, DeviceCreateInfo, DeviceExtensions, DeviceFeatures,
+    DeviceMemory, Fence, Instance, InstanceCreateInfo, MemoryPropertyFlags, PipelineLayout,
+    PipelineStage, QueueCreateInfo, QueueFlags, ShaderModule, ShaderStageFlags,
 };
 
 #[path = "launch_support/cc.rs"]
@@ -64,8 +64,19 @@ fn ve<E: std::fmt::Display>(what: &'static str) -> impl FnOnce(E) -> String {
     move |e| format!("{what}: {e}")
 }
 
-/// Run `case` on compute device `dev` and return the bytes of every buffer parameter, by parameter index.
-fn run_on_device(dev: usize, case: &Case) -> Result<Vec<(usize, Vec<u8>)>, String> {
+/// The raw `VkPhysicalDeviceSubgroupSizeControlFeatures` with `subgroupSizeControl` and `computeFullSubgroups` on.
+fn size_control_features() -> vulkane::raw::bindings::VkPhysicalDeviceSubgroupSizeControlFeatures {
+    vulkane::raw::bindings::VkPhysicalDeviceSubgroupSizeControlFeatures {
+        subgroupSizeControl: 1,
+        computeFullSubgroups: 1,
+        ..Default::default()
+    }
+}
+
+/// Run `case` on compute device `dev` and return the bytes of every buffer parameter, by parameter index. `pin` is a
+/// required subgroup size for the compute stage (`VK_EXT_subgroup_size_control`); a device that does not list that size
+/// returns `Err("SKIPSIZE ...")` before anything is built, so the caller skips by name.
+fn run_pinned(dev: usize, case: &Case, pin: Option<u32>) -> Result<Vec<(usize, Vec<u8>)>, String> {
     let g = Slang
         .lower_kernel(&case.kernel)
         .map_err(|e| format!("DECLINED {e:?}"))?;
@@ -77,7 +88,12 @@ fn run_on_device(dev: usize, case: &Case) -> Result<Vec<(usize, Vec<u8>)>, Strin
 
     let inst = Instance::new(InstanceCreateInfo {
         application_name: Some("unpopped-harness-launch"),
-        api_version: ApiVersion::V1_0,
+        // 1.1 only when pinning: `subgroup_properties` is gated on the effective API version
+        api_version: if pin.is_some() {
+            ApiVersion::V1_1
+        } else {
+            ApiVersion::V1_0
+        },
         ..Default::default()
     })
     .map_err(ve("instance"))?;
@@ -91,11 +107,26 @@ fn run_on_device(dev: usize, case: &Case) -> Result<Vec<(usize, Vec<u8>)>, Strin
     let qf = physical
         .find_queue_family(QueueFlags::COMPUTE)
         .ok_or("no compute queue")?;
-    let feats = DeviceFeatures::new().with_shader_int64();
+    if let Some(size) = pin {
+        let ok = physical
+            .subgroup_properties()
+            .and_then(|sp| sp.size_control)
+            .is_some_and(|sc| sc.permits_in_compute(size));
+        if !ok {
+            return Err(format!("SKIPSIZE {size}: {}", subgroup_line(&physical)));
+        }
+    }
+    let mut feats = DeviceFeatures::new().with_shader_int64();
+    let mut exts = DeviceExtensions::new();
+    if pin.is_some() {
+        feats = feats.chain_extension_feature(size_control_features());
+        exts = exts.enable_raw("VK_EXT_subgroup_size_control");
+    }
     let device = physical
         .create_device(DeviceCreateInfo {
             queue_create_infos: &[QueueCreateInfo::single(qf)],
             enabled_features: Some(&feats),
+            enabled_extensions: if pin.is_some() { Some(&exts) } else { None },
             ..Default::default()
         })
         .map_err(ve("create_device"))?;
@@ -212,8 +243,17 @@ fn run_on_device(dev: usize, case: &Case) -> Result<Vec<(usize, Vec<u8>)>, Strin
         block.len().max(16) as u64,
     );
     let layout = PipelineLayout::new(&device, &[&set_layout]).map_err(ve("layout"))?;
-    let pipeline =
-        ComputePipeline::new(&device, &layout, &shader, "main").map_err(ve("pipeline"))?;
+    let pipeline = ComputePipeline::with_options(
+        &device,
+        &layout,
+        &shader,
+        "main",
+        ComputePipelineOptions {
+            required_subgroup_size: pin,
+            ..Default::default()
+        },
+    )
+    .map_err(ve("pipeline"))?;
     let cmd_pool = CommandPool::new(&device, qf).map_err(ve("cmd pool"))?;
     let mut cmd = cmd_pool.allocate_primary().map_err(ve("cmd"))?;
     {
@@ -246,7 +286,12 @@ fn run_on_device(dev: usize, case: &Case) -> Result<Vec<(usize, Vec<u8>)>, Strin
 
 /// A case's written buffers on a device, judged against the oracle's; `Err` names what differs.
 fn judge(dev: usize, case: &Case) -> Result<(), String> {
-    let got = run_on_device(dev, case)?;
+    judge_pinned(dev, case, None)
+}
+
+/// [`judge`] with the compute stage pinned to subgroup size `pin`.
+fn judge_pinned(dev: usize, case: &Case, pin: Option<u32>) -> Result<(), String> {
+    let got = run_pinned(dev, case, pin)?;
     for (idx, want) in &case.expected {
         let bytes = &got
             .iter()
@@ -986,4 +1031,83 @@ fn shared_barrier_atomic_and_3d_id_cases_agree_on_every_vulkan_device() {
         declined.len() < total,
         "every run was declined: nothing was compared"
     );
+}
+
+/// What the device reports about its subgroup size, as read back through Vulkan: the default width a shader sees and the
+/// range a pipeline may pin. This is the API's statement, not a count taken inside a running shader.
+fn subgroup_line(physical: &vulkane::safe::PhysicalDevice) -> String {
+    match physical.subgroup_properties() {
+        None => "subgroup properties unavailable (API below 1.1)".into(),
+        Some(sp) => match sp.size_control {
+            Some(sc) => format!(
+                "default subgroup size {}, pinnable {}..={} (compute {})",
+                sp.subgroup_size,
+                sc.min_subgroup_size,
+                sc.max_subgroup_size,
+                sc.required_subgroup_size_stages
+                    .contains(ShaderStageFlags::COMPUTE)
+            ),
+            None => format!(
+                "default subgroup size {}, size not pinnable",
+                sp.subgroup_size
+            ),
+        },
+    }
+}
+
+/// The subgroup report of compute device `dev`, from an API-1.1 instance.
+fn device_subgroup_line(dev: usize) -> String {
+    let inst = Instance::new(InstanceCreateInfo {
+        application_name: Some("unpopped-harness-launch"),
+        api_version: ApiVersion::V1_1,
+        ..Default::default()
+    })
+    .expect("instance");
+    let physical = inst
+        .enumerate_physical_devices()
+        .expect("enumerate")
+        .into_iter()
+        .filter(|pd| pd.find_queue_family(QueueFlags::COMPUTE).is_some())
+        .nth(dev)
+        .expect("device");
+    subgroup_line(&physical)
+}
+
+/// Every local case at the default subgroup size and pinned to each of 32 and 64; a size the device does not list is
+/// skipped by name, and the device's own report of its subgroup size is printed beside each device.
+#[test]
+fn local_cases_agree_at_the_default_and_at_each_pinned_subgroup_size() {
+    let devs = selected_devices();
+    let cases = [
+        histogram_case(8, 1),
+        ids_3d_case(),
+        buffer_range_case(),
+        cas_weak_case(),
+        copy_async_case(),
+        lane_access_case(true),
+        lane_access_case(false),
+    ];
+    let (mut failed, mut compared) = (Vec::new(), 0usize);
+    for (d, name) in &devs {
+        println!("{name}: {}", device_subgroup_line(*d));
+        for case in &cases {
+            for pin in [None, Some(32), Some(64)] {
+                match judge_pinned(*d, case, pin) {
+                    Ok(()) => {
+                        compared += 1;
+                        println!("{name}: {} pin {pin:?} ok", case.name);
+                    }
+                    Err(e) if e.starts_with("SKIPSIZE") => {
+                        println!("{name}: {} pin {pin:?} skipped: {e}", case.name);
+                    }
+                    Err(e) if e.starts_with("DECLINED") => {
+                        println!("{name}: {} pin {pin:?} {e}", case.name);
+                    }
+                    Err(e) => failed.push(format!("{name}: {} pin {pin:?} -> {e}", case.name)),
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+    assert!(compared > 0, "nothing was compared");
 }
