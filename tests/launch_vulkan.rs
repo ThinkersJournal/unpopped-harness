@@ -1143,9 +1143,8 @@ fn mma_case(name: &str, a: &[f32], b: &[f32], c: &[f32]) -> Case {
     case
 }
 
-#[test]
-fn a_dense_f16_mma_agrees_with_the_oracle_on_every_vulkan_device() {
-    let devs = selected_devices();
+/// The three dense f16 `Mma` cases: small values, a zero accumulator, and the largest finite f16 inputs.
+fn mma_cases() -> Vec<Case> {
     // positive values only, so a different summation order stays within a few ulps
     let small = |n: usize, seed: u32| -> Vec<f32> {
         let mut x = seed;
@@ -1156,7 +1155,7 @@ fn a_dense_f16_mma_agrees_with_the_oracle_on_every_vulkan_device() {
             })
             .collect()
     };
-    let cases = vec![
+    vec![
         mma_case(
             "mma_f16_small",
             &small(256, 1),
@@ -1176,7 +1175,13 @@ fn a_dense_f16_mma_agrees_with_the_oracle_on_every_vulkan_device() {
             &[65504.0; 128],
             &[1.0e30; 128],
         ),
-    ];
+    ]
+}
+
+#[test]
+fn a_dense_f16_mma_agrees_with_the_oracle_on_every_vulkan_device() {
+    let devs = selected_devices();
+    let cases = mma_cases();
     let mut failed = Vec::new();
     for (d, name) in &devs {
         for case in &cases {
@@ -1272,7 +1277,7 @@ fn device_subgroup_line(dev: usize) -> String {
 #[test]
 fn local_cases_agree_at_the_default_and_at_each_pinned_subgroup_size() {
     let devs = selected_devices();
-    let cases = [
+    let mut cases = vec![
         histogram_case(8, 1),
         ids_3d_case(),
         buffer_range_case(),
@@ -1281,6 +1286,7 @@ fn local_cases_agree_at_the_default_and_at_each_pinned_subgroup_size() {
         lane_access_case(true),
         lane_access_case(false),
     ];
+    cases.extend(mma_cases());
     let (mut failed, mut compared) = (Vec::new(), 0usize);
     for (d, name) in &devs {
         println!("{name}: {}", device_subgroup_line(*d));
