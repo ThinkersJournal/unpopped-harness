@@ -1,5 +1,9 @@
 # Changelog
 
+## `0.0.28` — the `Mma` case joins the subgroup-pin test
+
+Tests only; no exported API. `a_dense_f16_mma` cases move into `mma_cases()`, and `local_cases_agree_at_the_default_and_at_each_pinned_subgroup_size` now runs them at the default and pinned to 32 and 64. Measured 2026-12-20 under `Global\gpu-run` (unpopped 0.143.12, slang-emit 0.33.5, vulkane 0.50.2): NVIDIA GeForce RTX 4070 Laptop GPU (driver 621.47, default 32, pinnable 32 to 32) agrees with the oracle on all three cases at the default and pinned to 32, and the 64 pin is skipped by name; AMD Radeon 610M (driver 0x800161, default 64, pinnable 32 to 64) agrees on all three at the default, 32 and 64. The Vulkan subgroup report is the API's statement, not a width counted in the shader. Not repinned to unpopped 0.152.1: the published emitters (`slang-emit` 0.33.7 and `baracuda-cuda-emit` 0.143.7) require `unpopped` 0.143.x, so a mixed graph does not compile. Version to be allocated by pm-assist.
+
 ## `0.0.27` — `slang-emit` 0.33.5 repinned; a dense f16 `Mma` launch case on Vulkan
 
 Tests only; no exported API. `fishstringer-slang-emit` is repinned to 0.33.5, and `tests/launch_vulkan.rs` gains `a_dense_f16_mma_agrees_with_the_oracle_on_every_vulkan_device` (three cases: small values, a zero accumulator, and largest-finite f16 inputs on a 1e30 accumulator; 8 ulps). The case runs a 32-thread block at the device's default subgroup size, none pinned, and the effective size was not checked. Measured 2026-12-17 under `Global\gpu-run` (unpopped 0.143.12, slang-emit 0.33.5, vulkane 0.50.2): NVIDIA GeForce RTX 4070 Laptop GPU (driver 621.47) and AMD Radeon 610M (driver 0x800161) agree with the oracle on all three. Flipping one expected byte made every run fail. Version to be allocated by pm-assist.

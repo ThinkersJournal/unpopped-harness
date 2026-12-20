@@ -495,7 +495,7 @@ dependencies = [
 
 [[package]]
 name = "unpopped-harness"
-version = "0.0.27"
+version = "0.0.28"
 dependencies = [
  "baracuda-cuda-emit",
  "baracuda-driver",
