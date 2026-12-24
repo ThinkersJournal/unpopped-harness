@@ -231,8 +231,10 @@ fn row_sort_case(tag: &str, rows: i64, k: i64) {
     check(tag, &val, &want[0]);
     // The oracle tags this buffer with the value dtype but stores i32 bytes, so read the bytes.
     let want_idx: Vec<i32> = want[1].bytes[..4 * n]
-        .chunks_exact(4)
-        .map(|b| i32::from_le_bytes(b.try_into().unwrap()))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| i32::from_le_bytes(*b))
         .collect();
     assert_eq!(idx, want_idx, "{tag}: indices");
 }
