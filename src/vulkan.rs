@@ -133,8 +133,10 @@ pub fn declares_denorm_preserve(spirv: &[u8]) -> bool {
     const OP_CAPABILITY: u32 = 17;
     const DENORM_PRESERVE_CAP: u32 = 4464;
     let words: Vec<u32> = spirv
-        .chunks_exact(4)
-        .map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|w| u32::from_le_bytes(*w))
         .collect();
     // Header is 5 words; instructions follow, each led by (word_count << 16) | opcode.
     let mut i = 5;
@@ -310,23 +312,23 @@ pub fn compare_unary_f32_vulkan(
         {
             let mut m = in_mem.map().map_err(ve("map in"))?;
             let bytes = m.as_slice_mut();
-            for (dst, v) in bytes.chunks_exact_mut(4).zip(input) {
-                dst.copy_from_slice(&v.to_le_bytes());
+            for (dst, v) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(input) {
+                *dst = v.to_le_bytes();
             }
         }
         {
             let mut m = out_mem.map().map_err(ve("map out"))?;
             let seed = seed.to_le_bytes();
-            for dst in m.as_slice_mut().chunks_exact_mut(4) {
-                dst.copy_from_slice(&seed);
+            for dst in m.as_slice_mut().as_chunks_mut::<4>().0.iter_mut() {
+                *dst = seed;
             }
         }
         fence.reset().map_err(ve("fence reset"))?;
         queue.submit(&[&cmd], Some(&fence)).map_err(ve("submit"))?;
         fence.wait(u64::MAX).map_err(ve("fence wait"))?;
         let m = out_mem.map().map_err(ve("map out"))?;
-        for (o, src) in out[..n].iter_mut().zip(m.as_slice().chunks_exact(4)) {
-            *o = f32::from_le_bytes([src[0], src[1], src[2], src[3]]);
+        for (o, src) in out[..n].iter_mut().zip(m.as_slice().as_chunks::<4>().0) {
+            *o = f32::from_le_bytes(*src);
         }
         Ok(())
     };
