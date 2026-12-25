@@ -1,6 +1,6 @@
 [package]
 name = "unpopped-harness"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.88"
 description = "External test and profile harnesses for Unpopped emitters: exhaustive cross-backend kernel comparison, per-op timing."
@@ -10,14 +10,14 @@ repository = "https://github.com/ThinkersJournal/unpopped-harness"
 # Depends on the PUBLISHED crates only (CireSnave's sources rule, 2026-10-07):
 # no path or git deps into the Unpopped or Baracuda trees.
 [dependencies]
-unpopped = "0.152.1"
-unpopped-cpu-c = "0.152.1"
-unpopped-vocab = "0.152.1"
-baracuda-cuda-emit = { version = "0.152.1", features = ["nvrtc"] }
-baracuda-driver = "0.1.0-alpha.309"
-baracuda-nvrtc = "0.1.0-alpha.309"
+unpopped = "0.157.1"
+unpopped-cpu-c = "0.157.1"
+unpopped-vocab = "0.157.1"
+baracuda-cuda-emit = { version = "0.157.1", features = ["nvrtc"] }
+baracuda-driver = "0.1.0-alpha.310"
+baracuda-nvrtc = "0.1.0-alpha.310"
 libloading = "0.9"
 vulkane = "0.53.0"
-fishstringer-slang-emit = "0.34.0"
+fishstringer-slang-emit = "0.35.0"
 sha2 = "0.11.3"
 serde_json = "1.0.157"
