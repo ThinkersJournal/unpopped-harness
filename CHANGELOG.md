@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+Tests only. `tests/launch_vulkan.rs` requests Vulkan 1.3 and enables `shaderFloat16`, `shaderInt16` and the 16-bit storage features from the capabilities each shader declares, so the `f16` and `bf16` cases run with them on (before, only the `mma` cases had any of them).
+
 ## `0.3.0` — `unpopped` 0.166.9, `baracuda-cuda-emit` 0.166.9, `slang-emit` 0.36.0 (Breaking: pre-1.0 major bumps); one `unpopped` in the tree
 
 Tests only; no exported API. `unpopped`, `unpopped-cpu-c`, `unpopped-vocab` 0.157.1 to 0.166.9; `baracuda-cuda-emit` 0.157.1 to 0.166.9; `fishstringer-slang-emit` 0.35.0 to 0.36.0. `baracuda-cuda-emit` now publishes on 0.166.x, so the graph holds a single `unpopped` (0.166.9; `cargo tree -i unpopped` lists the four direct dependents only) and the 0.1.0 blocker is gone. Measured 2026-12-26 under `Global\gpu-run` (vulkane 0.53.0): `cargo check --all-targets` passes and `launch_vulkan` passes (4 tests). On NVIDIA GeForce RTX 4070 Laptop GPU (driver 621.47) and AMD Radeon 610M (driver 0x800161) alike, `f16_fma`, `bf16_fma`, `u4_copy` and `i4_copy` now lower in slang and agree with the oracle (they were declined by name on 0.157.1); `f16_add` and `bf16_add` still agree. `every_shared_launch_case_agrees_on_every_vulkan_device` ran 36 case-runs (2 devices) and declined 2, both `params_block_i32` (a struct parameter), one per device. No case fails. The CUDA leg and the C comparison did not run: this box has no `nvrtc` library and no host C compiler. Version to be allocated by pm-assist.
