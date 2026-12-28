@@ -74,6 +74,30 @@ fn size_control_features() -> vulkane::raw::bindings::VkPhysicalDeviceSubgroupSi
     }
 }
 
+const CAP_INT16: u32 = 22;
+const CAP_FLOAT16: u32 = 9;
+const CAP_STORAGE_BUFFER_16: u32 = 4433;
+const CAP_UNIFORM_AND_STORAGE_16: u32 = 4434;
+
+/// The capabilities a SPIR-V module declares (`OpCapability`, opcode 17).
+fn spirv_capabilities(spirv: &[u8]) -> Vec<u32> {
+    let words: Vec<u32> = spirv
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|w| u32::from_le_bytes(*w))
+        .collect();
+    let (mut caps, mut at) = (Vec::new(), 5);
+    while at < words.len() {
+        let (len, op) = ((words[at] >> 16) as usize, words[at] & 0xffff);
+        if op == 17 && len == 2 {
+            caps.extend(words.get(at + 1));
+        }
+        at += len.max(1);
+    }
+    caps
+}
+
 /// Run `case` on compute device `dev` and return the bytes of every buffer parameter, by parameter index. `pin` is a
 /// required subgroup size for the compute stage (`VK_EXT_subgroup_size_control`); a device that does not list that size
 /// returns `Err("SKIPSIZE ...")` before anything is built, so the caller skips by name.
@@ -89,12 +113,8 @@ fn run_pinned(dev: usize, case: &Case, pin: Option<u32>) -> Result<Vec<(usize, V
 
     let inst = Instance::new(InstanceCreateInfo {
         application_name: Some("unpopped-harness-launch"),
-        // 1.1 only when pinning: `subgroup_properties` is gated on the effective API version
-        api_version: if pin.is_some() {
-            ApiVersion::V1_1
-        } else {
-            ApiVersion::V1_0
-        },
+        // 1.3: `slangc` writes SPIR-V 1.5, and the 16-bit features and `subgroup_properties` are core by then
+        api_version: ApiVersion::V1_3,
         ..Default::default()
     })
     .map_err(ve("instance"))?;
@@ -128,6 +148,20 @@ fn run_pinned(dev: usize, case: &Case, pin: Option<u32>) -> Result<Vec<(usize, V
     } else {
         DeviceFeatures::new().with_shader_int64()
     };
+    // the 16-bit features the shader declares (an `f16` or `bf16` case), whatever its name
+    let caps = spirv_capabilities(&spirv);
+    if caps.contains(&CAP_FLOAT16) {
+        feats = feats.with_shader_float16();
+    }
+    if caps.contains(&CAP_INT16) {
+        feats = feats.with_shader_int16();
+    }
+    if caps.contains(&CAP_STORAGE_BUFFER_16) || caps.contains(&CAP_UNIFORM_AND_STORAGE_16) {
+        feats = feats.with_storage_buffer16_bit_access();
+    }
+    if caps.contains(&CAP_UNIFORM_AND_STORAGE_16) {
+        feats = feats.with_uniform_and_storage_buffer16_bit_access();
+    }
     let mut exts = DeviceExtensions::new();
     if mma {
         exts = exts.khr_cooperative_matrix();
