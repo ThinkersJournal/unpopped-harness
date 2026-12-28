@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## `0.3.1` — 2026-12-28 (allocated by pm-assist; tests only)
 
 Tests only. `tests/launch_vulkan.rs` requests Vulkan 1.3 and enables `shaderFloat16`, `shaderInt16` and the 16-bit storage features from the capabilities each shader declares, so the `f16` and `bf16` cases run with them on (before, only the `mma` cases had any of them).
 
